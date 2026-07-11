@@ -751,9 +751,12 @@ function ensurePatch(): void {
 			if (!this.hideThinkingBlock) return;
 			if (!this.contentContainer?.children) return;
 
-			// Find Text components with "Thinking..."
+			// Find the hidden-thinking-label Text component.
+			// NOTE: must check instanceof Text — Markdown components (assistant replies)
+			// also have setText/.text and can contain the word "Thinking", which would
+			// otherwise overwrite the entire assistant reply with the animation.
 			for (const child of this.contentContainer.children as any[]) {
-				if (!child || typeof child.setText !== "function") continue;
+				if (!(child instanceof Text)) continue;
 				if (typeof child.text !== "string" || !child.text.includes("Thinking")) continue;
 
 				const key = `${message.timestamp}`;
