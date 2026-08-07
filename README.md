@@ -146,7 +146,7 @@ Priority: **thinking > tool > working**. If the model is thinking while a tool r
 
 - **1-line animations** use `ctx.ui.setWorkingMessage()` to replace the Loader's text inline alongside pi's braille spinner.
 - **Multi-line animations** use `ctx.ui.setWidget()` to render a widget above the editor.
-- **Thinking label** patches `AssistantMessageComponent.updateContent()` to animate the collapsed "Thinking..." text in the message body.
+- **Thinking label** patches `AssistantMessageComponent.updateContent()` only while reasoning is active, then restores the canonical label so completed animations do not remain in the transcript.
 
 ### Phase-aware text
 
@@ -161,6 +161,16 @@ Animations that display text (glitch-text, crush, shimmer, orbit-dots) automatic
 Visual animations (fire, plasma, matrix, starfield, aurora, neon-bounce) scale to fill the terminal width. Structural/path animations (pacman, pipeline, neural-pulse, block-wave, conveyor, accordion, square-snake, infinity-track) keep a fixed or capped size.
 
 Configurable via `/animation width`.
+
+### Runtime API
+
+Integrations can discover the versioned process API through:
+
+```typescript
+const api = globalThis[Symbol.for("pi.ext.animatedThinking.runtime.v1")];
+```
+
+API v1 exposes animation metadata, exact frame rendering for live selectors, current selection, and session-only application without duplicating animation implementations.
 
 ### Persistence
 
