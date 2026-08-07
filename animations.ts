@@ -57,7 +57,7 @@ function lerpGrad(grad: number[][], t: number): [number, number, number] {
 
 const ellipsis = (f: number) => [".", "..", "...", ""][Math.floor(f / 10) % 4];
 
-type AnimPhase = "thinking" | "working" | "tool";
+export type AnimPhase = "thinking" | "working" | "tool";
 type AnimationFn = (frame: number, width: number, phase?: AnimPhase) => string | string[];
 
 const PHASE_LABELS: Record<AnimPhase, string> = {
@@ -609,7 +609,7 @@ const aurora3: AnimationFn = (f, w) => {
 };
 
 // ─── Registry ────────────────────────────────────────────────────
-type AnimCategory = "thinking" | "working" | "both";
+export type AnimCategory = "thinking" | "working" | "both";
 
 interface AnimationDef {
 	name: string;
@@ -617,6 +617,27 @@ interface AnimationDef {
 	category: AnimCategory;
 	description: string;
 	lines: number;
+}
+
+export interface AnimationMetadata {
+	name: string;
+	category: AnimCategory;
+	description: string;
+	lines: number;
+}
+
+export interface AnimationRuntimeApiV1 {
+	version: 1;
+	animations: readonly AnimationMetadata[];
+	renderFrame(name: string, frame: number, width: number, phase?: AnimPhase): string[];
+	getSelection(): {
+		workingAnim: string;
+		thinkingAnim: string;
+		toolAnim: string;
+		randomMode: boolean;
+		enabled: boolean;
+	};
+	applySessionAnimation(name: string, enabled: boolean): boolean;
 }
 
 const ANIMATIONS: AnimationDef[] = [
@@ -663,7 +684,9 @@ function getAnimationsForCategory(cat: AnimCategory): AnimationDef[] {
 // ═══════════════════════════════════════════════════════════════
 
 const PATCH_KEY = Symbol.for("pi.ext.animatedThinking.patch");
+const PATCH_VERSION = 2;
 const STATE_KEY = Symbol.for("pi.ext.animatedThinking.state");
+const RUNTIME_API_KEY = Symbol.for("pi.ext.animatedThinking.runtime.v1");
 const CONFIG_NAME = "pi-tui-animations.json";
 
 // ─── Config persistence ─────────────────────────────────────────
@@ -712,6 +735,7 @@ interface AnimState {
 	workingTimer: ReturnType<typeof setInterval> | null;
 	thinkingTimer: ReturnType<typeof setInterval> | null;
 	thinkingLabels: Map<string, Text>;
+	thinkingOriginalLabels: Map<string, string>;
 	theme?: ExtensionContext["ui"]["theme"];
 	enabled: boolean;
 	isThinking: boolean;
@@ -738,26 +762,42 @@ function pickRandom(cat: AnimCategory): string {
 // ─── Thinking patch (monkey-patch AssistantMessageComponent) ─────
 function ensurePatch(): void {
 	const proto: any = AssistantMessageComponent.prototype as any;
-	if (proto[PATCH_KEY]) return;
-	proto[PATCH_KEY] = true;
+	const existing = proto[PATCH_KEY];
+	if (existing?.version === PATCH_VERSION) return;
 
 	const original = proto.updateContent;
+	const wrapsLegacyPatch = existing === true;
+	proto[PATCH_KEY] = { version: PATCH_VERSION, original };
 	proto.updateContent = function patchedUpdateContent(this: any, message: any) {
-		original.call(this, message);
+		const state = getState();
+		const enabled = state?.enabled;
+		if (wrapsLegacyPatch && state && !state.isThinking) state.enabled = false;
 		try {
-			const state = getState();
-			if (!state?.enabled) return;
+			original.call(this, message);
+		} finally {
+			if (wrapsLegacyPatch && state) state.enabled = enabled;
+		}
+		if (wrapsLegacyPatch) return;
+		try {
+			if (!state?.enabled || !state.isThinking) return;
 			if (!message?.content || !Array.isArray(message.content)) return;
 			if (!this.hideThinkingBlock) return;
 			if (!this.contentContainer?.children) return;
 
 			// Find Text components with "Thinking..."
+			const key = `${message.timestamp}`;
 			for (const child of this.contentContainer.children as any[]) {
 				if (!child || typeof child.setText !== "function") continue;
-				if (typeof child.text !== "string" || !child.text.includes("Thinking")) continue;
+				if (typeof child.text !== "string" || !child.text.includes("Thinking")) {
+					if (state.thinkingLabels.get(key) === child) {
+						state.thinkingLabels.delete(key);
+						state.thinkingOriginalLabels.delete(key);
+					}
+					continue;
+				}
 
-				const key = `${message.timestamp}`;
 				state.thinkingLabels.set(key, child as Text);
+				state.thinkingOriginalLabels.set(key, child.text);
 
 				// Render animated frame
 				const animName = state.randomMode ? pickRandom("thinking") : state.thinkingAnim;
@@ -780,6 +820,7 @@ export default function (pi: ExtensionAPI) {
 		workingTimer: null,
 		thinkingTimer: null,
 		thinkingLabels: new Map(),
+		thinkingOriginalLabels: new Map(),
 		theme: undefined,
 		isThinking: false,
 		isToolRunning: false,
@@ -848,8 +889,9 @@ export default function (pi: ExtensionAPI) {
 			clearInterval(state.workingTimer);
 			state.workingTimer = null;
 		}
-		if (lastAnimLines > 1 && clearCtx) {
-			clearCtx.ui.setWidget("anim-multi", undefined);
+		if (clearCtx) {
+			if (lastAnimLines > 1) clearCtx.ui.setWidget("anim-multi", undefined);
+			clearCtx.ui.setWorkingMessage();
 		}
 		lastAnimLines = 0;
 		state.currentWorkingCtx = null;
@@ -870,15 +912,53 @@ export default function (pi: ExtensionAPI) {
 		}, 60);
 	}
 
-	function stopThinkingTicker() {
+	function stopThinkingTicker(restoreLabels = true) {
 		if (state.thinkingTimer) {
 			clearInterval(state.thinkingTimer);
 			state.thinkingTimer = null;
 		}
+		if (restoreLabels) {
+			for (const [key, label] of state.thinkingLabels) {
+				label.setText(state.thinkingOriginalLabels.get(key) ?? "Thinking...");
+			}
+		}
 		state.thinkingLabels.clear();
+		state.thinkingOriginalLabels.clear();
 	}
 
 	// ─── Events ──────────────────────────────────────────────────
+	const runtimeApi: AnimationRuntimeApiV1 = {
+		version: 1,
+		animations: ANIMATIONS.map(({ name, category, description, lines }) => ({
+			name,
+			category,
+			description,
+			lines,
+		})),
+		renderFrame,
+		getSelection: () => ({
+			workingAnim: state.workingAnim,
+			thinkingAnim: state.thinkingAnim,
+			toolAnim: state.toolAnim,
+			randomMode: state.randomMode,
+			enabled: state.enabled,
+		}),
+		applySessionAnimation: (name, enabled) => {
+			if (!getAnimation(name)) return false;
+			state.workingAnim = name;
+			state.thinkingAnim = name;
+			state.toolAnim = name;
+			state.randomMode = false;
+			state.enabled = enabled;
+			if (!enabled) {
+				stopWorkingAnimation();
+				stopThinkingTicker();
+			}
+			return true;
+		},
+	};
+	(globalThis as any)[RUNTIME_API_KEY] = runtimeApi;
+
 	pi.on("session_start", async (_e, ctx) => {
 		state.theme = ctx.ui.theme;
 	});
@@ -905,11 +985,12 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (se.type === "thinking_end") {
 			state.isThinking = false;
-			// Keep label with final frame
+			stopThinkingTicker();
 		}
 		if (se.type === "text_delta") {
 			// Content started flowing, no longer thinking
 			state.isThinking = false;
+			stopThinkingTicker();
 		}
 	});
 
@@ -926,20 +1007,17 @@ export default function (pi: ExtensionAPI) {
 		state.isToolRunning = false;
 	});
 
-	pi.on("session_switch", async (_e, ctx) => {
-		stopWorkingAnimation(ctx);
-		stopThinkingTicker();
-		ctx.ui.setWorkingMessage();
-	});
-
 	pi.on("session_shutdown", async () => {
 		stopWorkingAnimation();
 		stopThinkingTicker();
+		if ((globalThis as any)[RUNTIME_API_KEY] === runtimeApi) {
+			delete (globalThis as any)[RUNTIME_API_KEY];
+		}
 	});
 
 	// ─── Showcase (used by /animation showcase) ─────────────────
 	async function runShowcase(ctx: ExtensionContext) {
-		await ctx.ui.custom((tui, theme, _keybindings, done) => {
+		await ctx.ui.custom<string | null>((tui, theme, _keybindings, done) => {
 			let idx = 0;
 			let frame = 0;
 
