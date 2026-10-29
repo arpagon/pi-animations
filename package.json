@@ -1,6 +1,6 @@
 {
   "name": "pi-animations",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Animated thinking/working/tool indicators for the Pi coding agent — 26 terminal animations with ANSI true color and Nerd Font glyphs",
   "license": "MIT",
   "author": "arpagon",
@@ -34,7 +34,11 @@
     "video": "https://github.com/arpagon/pi-animations/releases/download/v0.1.0/demo.mp4"
   },
   "devDependencies": {
-    "@mariozechner/pi-coding-agent": "*",
-    "@mariozechner/pi-tui": "*"
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
   }
 }

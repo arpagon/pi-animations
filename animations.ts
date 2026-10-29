@@ -15,9 +15,9 @@
  *   /animation on|off|random
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { AssistantMessageComponent, getAgentDir } from "@mariozechner/pi-coding-agent";
-import { Text, matchesKey } from "@mariozechner/pi-tui";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { Text, matchesKey } from "@earendil-works/pi-tui";
 import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -696,10 +696,18 @@ function saveConfig(config: AnimConfig): void {
 	writeFileSync(getConfigPath(), JSON.stringify(config, null, 2) + "\n");
 }
 
-function resolveWidth(w: "full" | "default" | number | undefined): number {
-	if (w === "full" || w === undefined) return (process.stdout.columns || 80) - 4;
-	if (w === "default") return 50;
-	return Math.max(10, Math.min(w, (process.stdout.columns || 80) - 4));
+// Horizontal space reserved by pi around the animation.
+// - widget: Text with paddingX=1 on each side (+ safety margin)
+// - border: since pi 0.85 the working message is embedded in the editor's
+//   top border as "── <status> ─", rendered with renderInBorder(width - 5)
+const WIDGET_RESERVED = 4;
+const BORDER_RESERVED = 6;
+
+function resolveWidth(w: "full" | "default" | number | undefined, reserved = WIDGET_RESERVED): number {
+	const max = Math.max(10, (process.stdout.columns || 80) - reserved);
+	if (w === "full" || w === undefined) return max;
+	if (w === "default") return Math.min(50, max);
+	return Math.max(10, Math.min(w, max));
 }
 
 interface AnimState {
@@ -742,21 +750,32 @@ function ensurePatch(): void {
 	proto[PATCH_KEY] = true;
 
 	const original = proto.updateContent;
-	proto.updateContent = function patchedUpdateContent(this: any, message: any) {
-		original.call(this, message);
+	proto.updateContent = function patchedUpdateContent(this: any, message: any, ...rest: any[]) {
+		// Forward every argument (pi >= 1.x passes `isStreaming` as 2nd arg)
+		const result = original.call(this, message, ...rest);
 		try {
 			const state = getState();
-			if (!state?.enabled) return;
-			if (!message?.content || !Array.isArray(message.content)) return;
-			if (!this.hideThinkingBlock) return;
-			if (!this.contentContainer?.children) return;
+			if (!state?.enabled) return result;
+			if (!message?.content || !Array.isArray(message.content)) return result;
+			if (!this.contentContainer?.children) return result;
+			// Only animate the message currently streaming; finished/historic
+			// messages keep pi's plain label. Older pi had no isStreaming field.
+			if ("isStreaming" in this && this.isStreaming !== true) return result;
+			// Expanded thinking (setting or click override) has no label to animate
+			if (!this.hideThinkingBlock && !this.thinkingVisibilityOverrides?.size) return result;
 
-			// Find Text components with "Thinking..."
-			for (const child of this.contentContainer.children as any[]) {
+			const labelText: string = typeof this.hiddenThinkingLabel === "string" && this.hiddenThinkingLabel
+				? this.hiddenThinkingLabel
+				: "Thinking";
+
+			let idx = 0;
+			for (const wrapper of this.contentContainer.children as any[]) {
+				// pi >= 1.x wraps the thinking component in a MouseRegion (click to expand)
+				const child = wrapper && typeof wrapper.setText !== "function" ? wrapper.child : wrapper;
 				if (!child || typeof child.setText !== "function") continue;
-				if (typeof child.text !== "string" || !child.text.includes("Thinking")) continue;
+				if (typeof child.text !== "string" || !child.text.includes(labelText)) continue;
 
-				const key = `${message.timestamp}`;
+				const key = `${message.timestamp}:${idx++}`;
 				state.thinkingLabels.set(key, child as Text);
 
 				// Render animated frame
@@ -764,6 +783,7 @@ function ensurePatch(): void {
 				child.setText(renderFrame(animName, state.frame, 60, "thinking")[0]);
 			}
 		} catch { /* never break rendering */ }
+		return result;
 	};
 }
 
@@ -802,12 +822,25 @@ export default function (pi: ExtensionAPI) {
 	// ─── Working animation ───────────────────────────────────────
 	let lastAnimLines = 0; // track if we need to switch between message/widget
 
+	// pi UI APIs added after 0.80 — guarded so older pi keeps working.
+	function hideBuiltinSpinner(ctx: ExtensionContext) {
+		// Our animation replaces pi's spinner; frames: [] hides it entirely.
+		ctx.ui.setWorkingIndicator?.({ frames: [] });
+	}
+
+	function restoreBuiltinUI(ctx: ExtensionContext) {
+		ctx.ui.setWorkingIndicator?.();
+		ctx.ui.setWorkingVisible?.(true);
+		ctx.ui.setWorkingMessage();
+	}
+
 	function startWorkingAnimation(ctx: ExtensionContext) {
 		stopWorkingAnimation(ctx);
 		if (!state.enabled) return;
 		state.frame = 0;
 		state.currentWorkingCtx = ctx;
 		lastAnimLines = 0;
+		hideBuiltinSpinner(ctx);
 		const randomWorkingName = state.randomMode ? pickRandom("working") : null;
 		const randomThinkingName = state.randomMode ? pickRandom("thinking") : null;
 		const randomToolName = state.randomMode ? pickRandom("working") : null;
@@ -826,18 +859,32 @@ export default function (pi: ExtensionAPI) {
 				animName = randomWorkingName || state.workingAnim;
 				phase = "working";
 			}
-			const w = resolveWidth(state.width);
+			const anim = getAnimation(animName);
+			const multi = (anim?.lines ?? 1) > 1;
+			const w = resolveWidth(state.width, multi ? WIDGET_RESERVED : BORDER_RESERVED);
 			const lines = renderFrame(animName, state.frame, w, phase);
-			if (lines.length === 1) {
-				// Single line: use setWorkingMessage (replaces Loader text)
-				if (lastAnimLines > 1) ctx.ui.setWidget("anim-multi", undefined);
-				ctx.ui.setWorkingMessage(lines[0]);
-				lastAnimLines = 1;
-			} else {
-				// Multi-line: use setWidget
-				if (lastAnimLines <= 1) ctx.ui.setWorkingMessage(undefined);
-				ctx.ui.setWidget("anim-multi", lines);
-				lastAnimLines = lines.length;
+			try {
+				if (lines.length === 1) {
+					// Single line: the working message (embedded in the editor border)
+					if (lastAnimLines > 1) {
+						ctx.ui.setWidget("anim-multi", undefined);
+						ctx.ui.setWorkingVisible?.(true);
+						hideBuiltinSpinner(ctx);
+					}
+					ctx.ui.setWorkingMessage(lines[0]);
+					lastAnimLines = 1;
+				} else {
+					// Multi-line: widget above the editor, hide pi's loader row/border status
+					if (lastAnimLines <= 1) {
+						ctx.ui.setWorkingMessage(undefined);
+						ctx.ui.setWorkingVisible?.(false);
+					}
+					ctx.ui.setWidget("anim-multi", lines);
+					lastAnimLines = lines.length;
+				}
+			} catch {
+				// ctx went stale (session replaced/reloaded) — stop quietly
+				stopWorkingAnimation();
 			}
 		}, 60);
 	}
@@ -848,8 +895,11 @@ export default function (pi: ExtensionAPI) {
 			clearInterval(state.workingTimer);
 			state.workingTimer = null;
 		}
-		if (lastAnimLines > 1 && clearCtx) {
-			clearCtx.ui.setWidget("anim-multi", undefined);
+		if (clearCtx) {
+			try {
+				if (lastAnimLines > 1) clearCtx.ui.setWidget("anim-multi", undefined);
+				restoreBuiltinUI(clearCtx);
+			} catch { /* stale ctx */ }
 		}
 		lastAnimLines = 0;
 		state.currentWorkingCtx = null;
@@ -879,8 +929,15 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	// ─── Events ──────────────────────────────────────────────────
-	pi.on("session_start", async (_e, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		state.theme = ctx.ui.theme;
+		// Replaces the removed `session_switch` event: new / resume / fork / reload
+		if (event.reason !== "startup") {
+			state.isThinking = false;
+			state.isToolRunning = false;
+			stopWorkingAnimation();
+			stopThinkingTicker();
+		}
 	});
 
 	pi.on("agent_start", async (_e, ctx) => {
@@ -890,9 +947,18 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_end", async (_e, ctx) => {
 		state.isThinking = false;
 		state.isToolRunning = false;
+		stopWorkingAnimation(ctx); // also restores pi's default working UI
+		stopThinkingTicker();
+	});
+
+	// Fully settled (no retry/compaction/queued continuation). Safety net for
+	// aborted runs (Esc) so nothing is left animating.
+	pi.on("agent_settled", async (_e, ctx) => {
+		if (!state.workingTimer && !state.thinkingTimer) return;
+		state.isThinking = false;
+		state.isToolRunning = false;
 		stopWorkingAnimation(ctx);
 		stopThinkingTicker();
-		ctx.ui.setWorkingMessage(); // restore default
 	});
 
 	pi.on("message_update", async (event, ctx) => {
@@ -926,12 +992,6 @@ export default function (pi: ExtensionAPI) {
 		state.isToolRunning = false;
 	});
 
-	pi.on("session_switch", async (_e, ctx) => {
-		stopWorkingAnimation(ctx);
-		stopThinkingTicker();
-		ctx.ui.setWorkingMessage();
-	});
-
 	pi.on("session_shutdown", async () => {
 		stopWorkingAnimation();
 		stopThinkingTicker();
@@ -939,7 +999,7 @@ export default function (pi: ExtensionAPI) {
 
 	// ─── Showcase (used by /animation showcase) ─────────────────
 	async function runShowcase(ctx: ExtensionContext) {
-		await ctx.ui.custom((tui, theme, _keybindings, done) => {
+		await ctx.ui.custom<string | null>((tui, theme, _keybindings, done) => {
 			let idx = 0;
 			let frame = 0;
 
@@ -1066,7 +1126,6 @@ export default function (pi: ExtensionAPI) {
 				state.enabled = false;
 				stopWorkingAnimation(ctx);
 				stopThinkingTicker();
-				ctx.ui.setWorkingMessage();
 				persistConfig();
 				ctx.ui.notify("Animations disabled", "info");
 				return;

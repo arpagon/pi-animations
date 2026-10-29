@@ -144,9 +144,10 @@ Priority: **thinking > tool > working**. If the model is thinking while a tool r
 
 ### Rendering
 
-- **1-line animations** use `ctx.ui.setWorkingMessage()` to replace the Loader's text inline alongside pi's braille spinner.
-- **Multi-line animations** use `ctx.ui.setWidget()` to render a widget above the editor.
-- **Thinking label** patches `AssistantMessageComponent.updateContent()` to animate the collapsed "Thinking..." text in the message body.
+- **1-line animations** use `ctx.ui.setWorkingMessage()`. Since pi 0.85 the working indicator is embedded in the editor's top border; the extension hides pi's built-in spinner with `ctx.ui.setWorkingIndicator({ frames: [] })` so only the animation is shown.
+- **Multi-line animations** use `ctx.ui.setWidget()` above the editor and hide pi's working status with `ctx.ui.setWorkingVisible(false)`.
+- **Thinking label** patches `AssistantMessageComponent.updateContent()` to animate the collapsed "Thinking..." label of the message being streamed (pi ≥ 1.x wraps it in a `MouseRegion`; both layouts are handled). Finished messages keep pi's plain label.
+- pi's default working UI is restored on `agent_end` / `agent_settled` and when the session changes (`session_start` with `reason` ≠ `startup`).
 
 ### Phase-aware text
 
@@ -179,7 +180,7 @@ All settings are saved to `~/.pi/agent/extensions/pi-tui-animations.json` and re
 
 ## Requirements
 
-- [pi coding agent](https://github.com/badlogic/pi-mono) v0.60+
+- [pi coding agent](https://github.com/earendil-works/pi) 1.x (`@earendil-works/pi-coding-agent`); tested on 1.4.0
 - Terminal with true color (24-bit ANSI) support
 - [Nerd Font](https://www.nerdfonts.com/) (for icon-based animations: pipeline, dev-constellation, icon-morph, pi-pulse, brainstorm)
 

@@ -18,7 +18,9 @@ pi -e ./animations.ts
 
 ## Architecture
 
-- **1-line**: `setWorkingMessage()` on pi's Loader
+- **1-line**: `setWorkingMessage()` (rendered in the editor top border since pi 0.85) + `setWorkingIndicator({ frames: [] })` to hide pi's spinner
+- **Multi-line** hides pi's status with `setWorkingVisible(false)`; always restore in `stopWorkingAnimation()`
+- **Imports**: `@earendil-works/pi-coding-agent` / `@earendil-works/pi-tui` (the `@mariozechner/*` scope is legacy)
 - **Multi-line**: `setWidget("anim-multi", lines)` for widgets above the editor
 - **Thinking label**: monkey-patch `AssistantMessageComponent.updateContent()`
 - **State priority**: thinking > tool > working
