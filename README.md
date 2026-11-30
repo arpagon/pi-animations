@@ -1,3 +1,5 @@
+
+
 # pi-animations
 
 Animated thinking, working, and tool-execution indicators for [pi coding agent](https://github.com/badlogic/pi-mono).
@@ -159,7 +161,7 @@ Animations that display text (glitch-text, crush, shimmer, orbit-dots) automatic
 
 ### Full-width rendering
 
-Visual animations (fire, plasma, matrix, starfield, aurora, neon-bounce) scale to fill the terminal width. Structural/path animations (pacman, pipeline, neural-pulse, block-wave, conveyor, accordion, square-snake, infinity-track) keep a fixed or capped size.
+Visual animations (fire, plasma-wave, matrix, starfield, aurora, neon-bounce) scale to fill the terminal width. Structural/path animations (pacman, pipeline, neural-pulse, block-wave, conveyor, accordion, square-snake, infinity-track) keep a fixed or capped size.
 
 Configurable via `/animation width`.
 
